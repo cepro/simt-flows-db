@@ -131,6 +131,10 @@ CREATE TRIGGER interval_import_progress_updated_at
 -- A request id is immutable: every row for it has the same month and snapshot
 -- digest. Stops a retry with a different snapshot from carrying on another
 -- request's progress.
+--   * UPDATE (including INSERT ... ON CONFLICT DO UPDATE): a row's request_id,
+--     month and snapshot_digest never change. Checked against the row itself,
+--     so it also holds when the request row is the only row so far.
+--   * INSERT: the new row must match the request's other rows.
 CREATE FUNCTION flows.interval_import_progress_check_request() RETURNS trigger
     LANGUAGE plpgsql
     SET search_path = pg_catalog, pg_temp
@@ -139,6 +143,17 @@ DECLARE
     v_month  date;
     v_digest text;
 BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        IF (NEW.request_id, NEW.month, NEW.snapshot_digest)
+           IS DISTINCT FROM (OLD.request_id, OLD.month, OLD.snapshot_digest) THEN
+            RAISE EXCEPTION 'interval_import_progress: request % is recorded for month % with snapshot digest %; got request % month % and digest %',
+                OLD.request_id, OLD.month, OLD.snapshot_digest,
+                NEW.request_id, NEW.month, NEW.snapshot_digest
+                USING ERRCODE = 'integrity_constraint_violation';
+        END IF;
+        RETURN NEW;
+    END IF;
+
     SELECT p.month, p.snapshot_digest INTO v_month, v_digest
     FROM flows.interval_import_progress p
     WHERE p.request_id = NEW.request_id
@@ -214,6 +229,12 @@ WHERE j.proc_schema = 'flows'
 --   done      - the run succeeded
 --   failed    - the run failed (detail: the error)
 -- After done or failed it pauses the job again.
+--
+-- "failed" needs a recorded failure (a job_errors row for the run). The
+-- scheduler commits last_run_started_at before the worker starts, so for a
+-- moment a run has started, isn't Running, and has no result; that is
+-- reported as running. A worker that dies without recording anything is caught
+-- by refresh_interval_aggregates()'s timeout.
 CREATE FUNCTION flows.interval_aggregates_refresh_poll(p_since timestamptz)
 RETURNS TABLE (state text, job_id integer, run_started_at timestamptz,
                run_finished_at timestamptz, detail text)
@@ -269,15 +290,16 @@ BEGIN
             state := 'done';
             run_finished_at := v_succeeded;
         ELSE
-            state := 'failed';
-            SELECT e.err_message INTO detail
+            SELECT coalesce(e.err_message, '(no error message)') INTO detail
             FROM timescaledb_information.job_errors e
             WHERE e.job_id = v_job
               AND e.start_time >= v_started
             ORDER BY e.start_time DESC
             LIMIT 1;
+            -- no recorded result yet: the worker hasn't started or finished
+            state := CASE WHEN FOUND THEN 'failed' ELSE 'running' END;
         END IF;
-        IF v_scheduled THEN
+        IF state IN ('done', 'failed') AND v_scheduled THEN
             PERFORM public.alter_job(v_job, scheduled => false);
         END IF;
     ELSE
@@ -300,6 +322,13 @@ COMMENT ON FUNCTION flows.interval_aggregates_refresh_poll(timestamptz) IS
 -- The stable interface. Invoker rights and no SET clause, so it can COMMIT
 -- (it has to, for the scheduler to see the request). Must be CALLed outside a
 -- transaction block.
+--
+-- A refresh can outlive its caller's import lock: after a timeout or a lost
+-- connection the job keeps running, and the next importer can take the lock
+-- and write while it does. That is safe by design. Timescale records the
+-- writes as invalidations, and the next importer's own call sees the old run
+-- (waiting), then starts a new run once it ends, so its rows are refreshed
+-- before it prices.
 CREATE PROCEDURE flows.refresh_interval_aggregates(p_timeout interval DEFAULT '30 minutes')
     LANGUAGE plpgsql
     AS $$

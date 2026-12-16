@@ -38,13 +38,18 @@ BEGIN
         RAISE EXCEPTION 'expected exactly one flows.interval_aggregates_refresh_job job';
     END IF;
 
-    -- grants: exactly what the job needs
-    IF NOT has_table_privilege('interval_import', 'flows.register_interval_hh', 'SELECT, INSERT, UPDATE')
+    -- grants: exactly what the job needs. Each required privilege is checked
+    -- on its own: a comma-separated list is true if ANY of them is held.
+    IF NOT has_table_privilege('interval_import', 'flows.register_interval_hh', 'SELECT')
+       OR NOT has_table_privilege('interval_import', 'flows.register_interval_hh', 'INSERT')
+       OR NOT has_table_privilege('interval_import', 'flows.register_interval_hh', 'UPDATE')
        OR has_table_privilege('interval_import', 'flows.register_interval_hh', 'DELETE')
        OR has_table_privilege('interval_import', 'flows.register_interval_hh', 'TRUNCATE') THEN
         RAISE EXCEPTION 'interval_import: wrong privileges on flows.register_interval_hh';
     END IF;
-    IF NOT has_table_privilege('interval_import', 'flows.interval_import_progress', 'SELECT, INSERT, UPDATE')
+    IF NOT has_table_privilege('interval_import', 'flows.interval_import_progress', 'SELECT')
+       OR NOT has_table_privilege('interval_import', 'flows.interval_import_progress', 'INSERT')
+       OR NOT has_table_privilege('interval_import', 'flows.interval_import_progress', 'UPDATE')
        OR has_table_privilege('interval_import', 'flows.interval_import_progress', 'DELETE')
        OR has_table_privilege('interval_import', 'flows.interval_import_progress', 'TRUNCATE') THEN
         RAISE EXCEPTION 'interval_import: wrong privileges on flows.interval_import_progress';
