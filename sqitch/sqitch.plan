@@ -10,3 +10,4 @@
 
 0005_flows_patch_from_myenergy 2026-01-12T03:01:58Z Chris Hatch <chris@cepro.energy> # Move some flows only migrations from myenergy into flows - they should never have been created there
 0006_regions_and_escos_region 2026-05-06T00:00:00Z Chris Hatch <chris@cepro.energy> # Add regions table and region column to escos table, replicating myenergy structure
+0007_interval_import_role_and_progress 2026-12-16T00:00:00Z Chris Hatch <chris@cepro.energy> # interval_import role and least-privilege grants, flows.interval_import_progress, and CALL flows.refresh_interval_aggregates() (a paused Timescale job run on request) for the scheduled interval import
